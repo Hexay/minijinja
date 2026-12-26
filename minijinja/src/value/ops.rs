@@ -287,6 +287,17 @@ fn range_step_backwards(
     (0..length).map(move |i| (start as u64 - i as u64 * step) as usize)
 }
 
+fn collect_items(state: &State, obj: &DynObject) -> Result<Vec<Value>, Error> {
+    let items = match obj.try_iter() {
+        Some(iter) => collect_untrusted(state.fuel_iter(iter)),
+        None => Vec::new(),
+    };
+    match items.last().and_then(|x| x.check().err()) {
+        Some(err) => Err(err),
+        None => Ok(items),
+    }
+}
+
 /// Slices a value.
 ///
 /// Slicing an iterable backwards needs to consume it.  This happens right
@@ -418,7 +429,19 @@ pub fn slice(
             }
 
             if step > 0 {
-                let len = obj.enumerator_len().unwrap_or_default();
+                let len = match obj.enumerator_len() {
+                    Some(len) => len,
+                    // negative bounds count from the end, so the items are needed
+                    None if start.map_or(false, |x| x < 0) || stop.map_or(false, |x| x < 0) => {
+                        let items = ok!(collect_items(state, &obj));
+                        let (start, len) = get_offset_and_len(start, stop, || items.len());
+                        return Ok(Value::make_object_iterable(items, move |items| {
+                            let iter = items.iter().skip(start).take(len);
+                            Box::new(iter.step_by(forward_step).cloned())
+                        }));
+                    }
+                    None => usize::MAX,
+                };
                 let (start, len) = get_offset_and_len(start, stop, || len);
                 Ok(Value::make_object_iterable(obj, move |obj| {
                     if let Some(iter) = obj.try_iter() {
@@ -436,13 +459,7 @@ pub fn slice(
                     )
                 }))
             } else {
-                let items = match obj.try_iter() {
-                    Some(iter) => collect_untrusted(state.fuel_iter(iter)),
-                    None => Vec::new(),
-                };
-                if let Some(err) = items.last().and_then(|x| x.check().err()) {
-                    return Err(err);
-                }
+                let items = ok!(collect_items(state, &obj));
                 let indexes = range_step_backwards(start, stop, step.unsigned_abs(), items.len());
                 let items = collect_untrusted(indexes.map(|idx| items[idx].clone()));
                 Ok(Value::make_object_iterable(items, |items| {

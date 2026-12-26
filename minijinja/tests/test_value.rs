@@ -789,6 +789,34 @@ fn test_make_iterable() {
 }
 
 #[test]
+fn test_slice_iterable_of_unknown_length() {
+    let env = Environment::new();
+    let unsized_iter = Value::make_iterable(|| (0..10).filter(|x| x % 2 == 1));
+    let sized = Value::from(vec![1, 3, 5, 7, 9]);
+    for slice in [
+        "[1:]", "[:]", "[1:3]", "[:3]", "[-2:]", "[:-1]", "[-3:-1]", "[::2]", "[1::2]", "[-4::2]",
+        "[9:]", "[::-1]",
+    ] {
+        let expr = env
+            .compile_expression_owned(format!("it{slice}|list"))
+            .unwrap();
+        assert_eq!(
+            expr.eval(context! { it => unsized_iter.clone() }).unwrap(),
+            expr.eval(context! { it => sized.clone() }).unwrap(),
+            "{slice}"
+        );
+    }
+
+    // without a negative bound, the slice stays lazy
+    let endless = Value::make_iterable(|| 0u64..);
+    let expr = env.compile_expression("it[3:]|first").unwrap();
+    assert_eq!(
+        expr.eval(context! { it => endless }).unwrap(),
+        Value::from(3)
+    );
+}
+
+#[test]
 fn test_complex_key() {
     let value = Value::from_pairs([
         (Value::from_iter([0u32, 0u32]), "origin"),
